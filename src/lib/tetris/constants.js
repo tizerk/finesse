@@ -52,7 +52,7 @@ export const COLORS = {
 };
 
 export const SPAWN_POSITIONS = {
-  I: { x: 3, y: 18 }, // y = 18 is visually above visible board in a 40-height board. Wait, if matrix is 0-39 and bottom is 39: actually usually spawn is rows 20/21.
+  I: { x: 3, y: 19 },
   J: { x: 3, y: 19 },
   L: { x: 3, y: 19 },
   O: { x: 4, y: 19 },
