@@ -34,6 +34,7 @@ export default function Home() {
     lockDelay: 500,
     lockLimit: 15,
     dasCutDelay: 0,
+    strictMode: false,
   });
 
   const [showSettings, setShowSettings] = useState(false);
@@ -46,7 +47,7 @@ export default function Home() {
   return (
     <main className="game-container">
       <header className="game-header">
-        <h1>Tetris Finesse</h1>
+        <h1>optimino</h1>
         <button className="settings-btn" onClick={() => setShowSettings(true)}>Settings</button>
       </header>
 
@@ -68,6 +69,10 @@ export default function Home() {
                <label>LINES</label>
                <span>{gameState.lines}</span>
              </div>
+             <div className="stat" style={{ marginTop: '0.5rem' }}>
+               <label>FINESSE FAULTS</label>
+               <span>{gameState.finesseFaults}</span>
+             </div>
           </div>
         </div>
 
@@ -78,6 +83,12 @@ export default function Home() {
             width={300}
             height={600}
           />
+          {gameState.lastFinesseAdvice && (
+            <div style={{ position: 'absolute', bottom: -50, width: '100%', textAlign: 'center', fontSize: '0.85rem', color: '#ef4444' }}>
+              <strong>Optimal:</strong><br />
+              {gameState.lastFinesseAdvice.map(s => s.join(' → ')).join(' OR ')}
+            </div>
+          )}
           {gameState.gameOver && (
             <div className="game-over-overlay">
               <h2>GAME OVER</h2>
@@ -118,6 +129,11 @@ export default function Home() {
             <div className="setting-group">
               <label>Lock Delay (ms): {config.lockDelay}</label>
               <input type="range" min="0" max="1000" value={config.lockDelay} onChange={(e) => handleConfigChange('lockDelay', e.target.value)} />
+            </div>
+
+            <div className="setting-group" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <label>Strict Mode</label>
+              <input type="checkbox" checked={config.strictMode} onChange={(e) => handleConfigChange('strictMode', e.target.checked)} />
             </div>
 
             <div className="setting-group">

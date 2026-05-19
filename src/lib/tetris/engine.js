@@ -2,6 +2,8 @@ import { BOARD_WIDTH, BOARD_HEIGHT, VISIBLE_HEIGHT, SHAPES, COLORS, SPAWN_POSITI
 import { KICKS, rotateMatrix } from './srs';
 import { Randomizer } from './randomizer';
 
+import { FINESSE_TABLE } from './finesse';
+
 export class TetrisEngine {
   constructor(canvas, config = {}) {
     this.canvas = canvas;
@@ -9,11 +11,12 @@ export class TetrisEngine {
     this.config = {
       das: 150,
       arr: 0,
-      sdf: 20,
+      sdf: 40,
       lockDelay: 500,
       lockLimit: 15,
       dasCutDelay: 0,
       gravity: 1000, // ms per row drop
+      strictMode: false,
       ...config
     };
 
@@ -24,6 +27,8 @@ export class TetrisEngine {
     this.hasHeld = false;
     this.score = 0;
     this.lines = 0;
+    this.finesseFaults = 0;
+    this.currentKeystrokes = 0;
 
     this.lockTimer = 0;
     this.lockMoves = 0;
@@ -95,6 +100,12 @@ export class TetrisEngine {
   }
 
   processAction(action) {
+    if (['left', 'right', 'rotateLeft', 'rotateRight'].includes(action)) {
+      this.currentKeystrokes++;
+    } else if (action === 'rotate180') {
+      this.currentKeystrokes += 2;
+    }
+
     switch(action) {
       case 'left':
         this.move(-1, 0);
@@ -128,6 +139,7 @@ export class TetrisEngine {
     this.randomizer = new Randomizer();
     this.score = 0;
     this.lines = 0;
+    this.finesseFaults = 0;
     this.holdPiece = null;
     this.spawnPiece();
     this.notify();
@@ -146,6 +158,9 @@ export class TetrisEngine {
     this.lockTimer = 0;
     this.lockMoves = 0;
     this.dropTimer = 0;
+    this.currentKeystrokes = 0;
+    this.usedSoftDrop = false;
+    this.lastFinesseAdvice = null;
     
     // DCD logic
     if (this.config.dasCutDelay > 0 && (this.keys.has('left') || this.keys.has('right'))) {
@@ -249,12 +264,34 @@ export class TetrisEngine {
   }
 
   hardDrop() {
-    while (this.move(0, 1)) {}
-    this.lock();
+    let dropped = false;
+    while (this.move(0, 1)) {
+      dropped = true;
+    }
+    this.score += dropped ? 2 : 0;
+    this.lock(true);
   }
 
-  lock() {
+  lock(isHardDrop = false) {
     const piece = this.currentPiece;
+    let faultDetected = false;
+    
+    // Evaluate Finesse Fault
+    if (!this.usedSoftDrop && isHardDrop && FINESSE_TABLE[piece.type] && FINESSE_TABLE[piece.type][piece.rotation] && FINESSE_TABLE[piece.type][piece.rotation][piece.x] !== undefined) {
+      const optimalData = FINESSE_TABLE[piece.type][piece.rotation][piece.x];
+      if (this.currentKeystrokes !== optimalData.keys) {
+        this.finesseFaults++;
+        this.lastFinesseAdvice = optimalData.sequences;
+        faultDetected = true;
+      }
+    }
+
+    if (faultDetected && this.config.strictMode) {
+      this.spawnPiece(piece.type);
+      this.notify();
+      return;
+    }
+
     for (let y = 0; y < piece.shape.length; y++) {
       for (let x = 0; x < piece.shape[y].length; x++) {
         if (piece.shape[y][x]) {
@@ -332,18 +369,13 @@ export class TetrisEngine {
     }
 
     // Gravity
-    let timeToProcess = dt;
     if (this.keys.has('softDrop')) {
-      if (this.config.sdf === Infinity || this.config.sdf > 1000) {
-         // Instant soft drop (sonic drop)
-         while(this.move(0, 1)) {}
-         timeToProcess = 0;
-      } else {
-         timeToProcess = dt * this.config.sdf;
-      }
+      this.usedSoftDrop = true;
+      this.dropTimer += dt * this.config.sdf;
+    } else {
+      this.dropTimer += dt;
     }
-
-    this.dropTimer += timeToProcess;
+    
     while (this.dropTimer >= this.config.gravity) {
       this.dropTimer -= this.config.gravity;
       if (!this.move(0, 1)) {
@@ -440,6 +472,8 @@ export class TetrisEngine {
       this.onStateChange({
         score: this.score,
         lines: this.lines,
+        finesseFaults: this.finesseFaults,
+        lastFinesseAdvice: this.lastFinesseAdvice,
         holdPiece: this.holdPiece,
         nextPieces: this.randomizer.getQueue(5)
       });

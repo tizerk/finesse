@@ -7,6 +7,8 @@ export function useTetris(config) {
   const [gameState, setGameState] = useState({
     score: 0,
     lines: 0,
+    finesseFaults: 0,
+    lastFinesseAdvice: null,
     holdPiece: null,
     nextPieces: [],
     gameOver: false,
