@@ -3,6 +3,7 @@ import { KICKS, rotateMatrix } from './srs';
 import { Randomizer } from './randomizer';
 
 import { FINESSE_TABLE } from './finesse';
+import { generateTarget } from './drill';
 
 export class TetrisEngine {
   constructor(canvas, config = {}) {
@@ -29,6 +30,13 @@ export class TetrisEngine {
     this.lines = 0;
     this.finesseFaults = 0;
     this.currentKeystrokes = 0;
+
+    // Drill Mode State
+    this.drillSequence = null;
+    this.drillResults = [];
+    this.currentTarget = null;
+    this.currentTargetY = null;
+    this.drillPieceStartTime = 0;
 
     this.lockTimer = 0;
     this.lockMoves = 0;
@@ -134,7 +142,20 @@ export class TetrisEngine {
     }
   }
 
+  startDrill(sequence, isBaseline = false) {
+    this.drillSequence = sequence;
+    this.isBaseline = isBaseline;
+    this.drillResults = [];
+    this.score = 0;
+    this.lines = 0;
+    this.finesseFaults = 0;
+    this.holdPiece = null;
+    this.spawnPiece();
+    this.notify();
+  }
+
   reset() {
+    this.drillSequence = null;
     this.matrix = Array.from({ length: BOARD_HEIGHT }, () => Array(BOARD_WIDTH).fill(null));
     this.randomizer = new Randomizer();
     this.score = 0;
@@ -146,7 +167,29 @@ export class TetrisEngine {
   }
 
   spawnPiece(type = null) {
-    type = type || this.randomizer.next();
+    if (this.drillSequence && this.drillSequence.length > 0) {
+      if (!type) { // If type is passed (e.g. strict mode retry), don't pop a new one
+        this.currentTarget = this.drillSequence.shift();
+      }
+      type = this.currentTarget.pieceType;
+      
+      const { matrix, targetY } = generateTarget(type, this.currentTarget.rotation, this.currentTarget.x);
+      this.matrix = matrix;
+      this.currentTargetY = targetY;
+      this.drillPieceStartTime = performance.now();
+    } else if (this.drillSequence && this.drillSequence.length === 0) {
+       // Drill finished!
+       if (this.onDrillComplete) {
+         this.onDrillComplete(this.drillResults, this.isBaseline);
+       }
+       this.drillSequence = null;
+       this.reset();
+       return;
+    } else {
+      type = type || this.randomizer.next();
+      this.currentTarget = null;
+    }
+
     this.currentPiece = {
       type,
       shape: SHAPES[type],
@@ -160,7 +203,6 @@ export class TetrisEngine {
     this.dropTimer = 0;
     this.currentKeystrokes = 0;
     this.usedSoftDrop = false;
-    this.lastFinesseAdvice = null;
     
     // DCD logic
     if (this.config.dasCutDelay > 0 && (this.keys.has('left') || this.keys.has('right'))) {
@@ -272,6 +314,21 @@ export class TetrisEngine {
     this.lock(true);
   }
 
+  piecesMatch(p1, y1, p2, y2) {
+    const getCoords = (p, baseY) => {
+      const coords = [];
+      for (let r = 0; r < p.shape.length; r++) {
+        for (let c = 0; c < p.shape[r].length; c++) {
+          if (p.shape[r][c]) {
+            coords.push(`${p.x + c},${baseY + r}`);
+          }
+        }
+      }
+      return coords.sort().join('|');
+    };
+    return getCoords(p1, y1) === getCoords(p2, y2);
+  }
+
   lock(isHardDrop = false) {
     const piece = this.currentPiece;
     let faultDetected = false;
@@ -281,15 +338,44 @@ export class TetrisEngine {
       const optimalData = FINESSE_TABLE[piece.type][piece.rotation][piece.x];
       if (this.currentKeystrokes !== optimalData.keys) {
         this.finesseFaults++;
-        this.lastFinesseAdvice = optimalData.sequences;
+        this.lastFinesseAdvice = (this.currentTarget && this.isBaseline) ? null : optimalData.sequences;
         faultDetected = true;
+      } else {
+        this.lastFinesseAdvice = null;
       }
+    } else {
+      this.lastFinesseAdvice = null;
     }
 
-    if (faultDetected && this.config.strictMode) {
-      this.spawnPiece(piece.type);
-      this.notify();
-      return;
+    if (this.currentTarget) {
+       const shape = SHAPES[this.currentTarget.pieceType];
+       let rotated = shape;
+       for (let i=0; i<this.currentTarget.rotation; i++) rotated = rotateMatrix(rotated, 1);
+       const targetPiece = { shape: rotated, x: this.currentTarget.x };
+       
+       const placementSuccess = this.piecesMatch(piece, piece.y, targetPiece, this.currentTargetY);
+       const overallFault = !placementSuccess || faultDetected;
+       
+       const time = performance.now() - this.drillPieceStartTime;
+       this.drillResults.push({
+         mechanicId: this.currentTarget.mechanicId,
+         pieceId: this.currentTarget.id,
+         fault: overallFault,
+         time
+       });
+       
+       if (overallFault && this.config.strictMode && !this.isBaseline) {
+         this.drillSequence.unshift(this.currentTarget);
+         this.spawnPiece(piece.type);
+         this.notify();
+         return;
+       }
+    } else {
+       if (faultDetected && this.config.strictMode) {
+          this.spawnPiece(piece.type);
+          this.notify();
+          return;
+       }
     }
 
     for (let y = 0; y < piece.shape.length; y++) {
@@ -413,7 +499,9 @@ export class TetrisEngine {
     for (let y = BOARD_HEIGHT - VISIBLE_HEIGHT; y < BOARD_HEIGHT; y++) {
       for (let x = 0; x < BOARD_WIDTH; x++) {
         if (this.matrix[y][x]) {
-          this.drawCell(x, y - (BOARD_HEIGHT - VISIBLE_HEIGHT), COLORS[this.matrix[y][x]], cellW, cellH);
+          let color = this.matrix[y][x];
+          if (COLORS[color]) color = COLORS[color];
+          this.drawCell(x, y - (BOARD_HEIGHT - VISIBLE_HEIGHT), color, cellW, cellH);
         }
       }
     }
@@ -421,12 +509,23 @@ export class TetrisEngine {
     if (this.currentPiece) {
       // Draw Ghost
       const ghost = this.getGhost();
+      
+      let isMatch = false;
+      if (this.currentTarget) {
+         const shape = SHAPES[this.currentTarget.pieceType];
+         let rotated = shape;
+         for (let i=0; i<this.currentTarget.rotation; i++) rotated = rotateMatrix(rotated, 1);
+         const targetPiece = { shape: rotated, x: this.currentTarget.x };
+         isMatch = this.piecesMatch(ghost, ghost.y, targetPiece, this.currentTargetY);
+      }
+      
       for (let y = 0; y < ghost.shape.length; y++) {
         for (let x = 0; x < ghost.shape[y].length; x++) {
           if (ghost.shape[y][x]) {
             const vy = ghost.y + y - (BOARD_HEIGHT - VISIBLE_HEIGHT);
             if (vy >= 0) {
-              this.drawCell(ghost.x + x, vy, COLORS.GHOST, cellW, cellH, true);
+              // Draw ghost as a hollow outline
+              this.drawCell(ghost.x + x, vy, 'rgba(0,0,0,0)', cellW, cellH, true, false, isMatch);
             }
           }
         }
@@ -444,15 +543,52 @@ export class TetrisEngine {
         }
       }
     }
+    
+    // Draw Target Silhouette
+    if (this.currentTarget) {
+       const shape = SHAPES[this.currentTarget.pieceType];
+       let rotated = shape;
+       for (let i=0; i<this.currentTarget.rotation; i++) rotated = rotateMatrix(rotated, 1);
+       
+       for (let r = 0; r < rotated.length; r++) {
+         for (let c = 0; c < rotated[r].length; c++) {
+           if (rotated[r][c]) {
+             const vy = this.currentTargetY + r - (BOARD_HEIGHT - VISIBLE_HEIGHT);
+             if (vy >= 0) {
+               // Render target as a faint solid fill of the piece's actual color
+               
+               // convert hex to rgba for faint fill
+               let hex = COLORS[this.currentTarget.pieceType];
+               let rVal = parseInt(hex.slice(1, 3), 16);
+               let gVal = parseInt(hex.slice(3, 5), 16);
+               let bVal = parseInt(hex.slice(5, 7), 16);
+               
+               this.drawCell(this.currentTarget.x + c, vy, `rgba(${rVal}, ${gVal}, ${bVal}, 0.3)`, cellW, cellH, false, true);
+             }
+           }
+         }
+       }
+    }
   }
 
-  drawCell(x, y, color, w, h, isGhost = false) {
-    this.ctx.fillStyle = color;
-    this.ctx.fillRect(x * w, y * h, w, h);
-    if (!isGhost) {
+  drawCell(x, y, color, w, h, isGhost = false, isTarget = false, isMatchedGhost = false) {
+    if (color !== 'rgba(0,0,0,0)') {
+      this.ctx.fillStyle = color;
+      this.ctx.fillRect(x * w, y * h, w, h);
+    }
+    
+    if (!isGhost && !isTarget) {
       this.ctx.strokeStyle = 'rgba(0,0,0,0.8)';
       this.ctx.lineWidth = 1;
       this.ctx.strokeRect(x * w, y * h, w, h);
+    }
+    if (isGhost) {
+      this.ctx.strokeStyle = isMatchedGhost ? '#22c55e' : 'rgba(255, 255, 255, 0.5)'; // Green if matched, otherwise white outline
+      this.ctx.lineWidth = isMatchedGhost ? 3 : 2;
+      this.ctx.strokeRect(x * w + 1, y * h + 1, w - 2, h - 2);
+    }
+    if (isTarget) {
+      // No border for target, just the faint solid fill
     }
   }
 
@@ -475,7 +611,9 @@ export class TetrisEngine {
         finesseFaults: this.finesseFaults,
         lastFinesseAdvice: this.lastFinesseAdvice,
         holdPiece: this.holdPiece,
-        nextPieces: this.randomizer.getQueue(5)
+        nextPieces: this.randomizer.getQueue(5),
+        drillProgress: this.drillSequence ? this.drillResults.length : null,
+        drillTotal: this.drillSequence ? this.drillResults.length + this.drillSequence.length + (this.currentTarget ? 1 : 0) : null
       });
     }
   }

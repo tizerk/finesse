@@ -56,10 +56,9 @@ export function useTetris(config) {
   const reset = () => {
     if (engineRef.current) {
       engineRef.current.reset();
-      engineRef.current.start();
-      setGameState(prev => ({ ...prev, gameOver: false }));
+      canvasRef.current?.focus();
     }
   };
 
-  return { canvasRef, gameState, reset };
+  return { canvasRef, engineRef, gameState, reset };
 }
